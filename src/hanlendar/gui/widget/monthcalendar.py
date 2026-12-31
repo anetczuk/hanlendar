@@ -28,7 +28,7 @@ from PyQt5.QtWidgets import QCalendarWidget
 
 from PyQt5.QtCore import Qt, QDate, pyqtSignal
 from PyQt5.QtGui import QColor, QPalette, QPainterPath, QPen, QCursor
-from PyQt5.QtWidgets import QTableView, QHeaderView
+from PyQt5.QtWidgets import QTableView, QHeaderView, QMenu
 
 from hanlendar.gui.taskcontextmenu import TaskContextMenu
 
@@ -40,6 +40,7 @@ class MonthCalendar(QCalendarWidget):
 
     headerRowHeight = 12
     cellItemHeight = 20
+    taskBarHeight = 16
 
     selectedTask = pyqtSignal(Task)
     taskUnselected = pyqtSignal()
@@ -111,6 +112,11 @@ class MonthCalendar(QCalendarWidget):
         taskOccurrence = tasksList[taskIndex]
         return taskOccurrence.task
 
+    def taskCapacity(self, rect):
+        # Bars start one full row below the date. Leave room for the bottom of the
+        # last bar and its one-pixel outline, even when the cell ends mid-row.
+        return max(0, (rect.height() - self.taskBarHeight - 1) // self.cellItemHeight)
+
     def paintCell(self, painter, rect, date):
         self.dateToCellRect[date] = rect
 
@@ -132,9 +138,16 @@ class MonthCalendar(QCalendarWidget):
         if self.data is not None:
             selectedDay = self.selectedDate() == date
             tasksList = self.getTasks(date)
-            entriesSize = len(tasksList)
-            itemsCapacity = int(rect.height() / self.cellItemHeight)
-            entriesSize = min(entriesSize, itemsCapacity)
+            entriesSize = min(len(tasksList), self.taskCapacity(rect))
+            hidden = len(tasksList) - entriesSize
+            if hidden:
+                metrics = painter.fontMetrics()
+                header = rect.adjusted(2, 0, -metrics.horizontalAdvance(str(date.day())) - 2, 0)
+                label = f"+{hidden} more"
+                if metrics.horizontalAdvance(label) > header.width():
+                    label = f"+{hidden}"
+                painter.setPen(QColor("navy"))
+                painter.drawText(header, Qt.TextSingleLine | Qt.AlignTop | Qt.AlignLeft, label)
             for index in range(entriesSize):
                 item: TaskOccurrence = tasksList[index]
                 selectedTask = selectedDay and (self.currentTaskIndex == index)
@@ -146,7 +159,7 @@ class MonthCalendar(QCalendarWidget):
     def drawItem(self, painter, rect, itemIndex, text, bgColor):
         itemOffset = self.cellItemHeight * (itemIndex + 1)
         path = QPainterPath()
-        path.addRoundedRect(rect.x() + 2, rect.y() + itemOffset, rect.width() - 4, 16, 5, 5)
+        path.addRoundedRect(rect.x() + 2, rect.y() + itemOffset, rect.width() - 4, self.taskBarHeight, 5, 5)
         painter.fillPath(path, bgColor)
         #         painter.fillPath( path, QColor(0, 255, 0) )
 
@@ -161,7 +174,7 @@ class MonthCalendar(QCalendarWidget):
             rect.x() + 6,
             rect.y() + itemOffset,
             rect.width() - 12,
-            16,
+            self.taskBarHeight,
             Qt.TextSingleLine | Qt.AlignTop | Qt.AlignLeft,  # type: ignore[attr-defined]
             text,
         )
@@ -207,7 +220,7 @@ class MonthCalendar(QCalendarWidget):
             self.taskContextMenu.showNewTask(contextDate)
 
     def dateClicked(self, date):
-        taskIndex = self.clickedTaskIndex(date)
+        taskIndex = self.clickedTaskIndex(date, showMore=True)
         self.currentTaskIndex = taskIndex[0]
         task = taskIndex[1]
         self.emitSelectedTask(task)
@@ -220,15 +233,26 @@ class MonthCalendar(QCalendarWidget):
             return
         self.editTask.emit(task)
 
-    def clickedTaskIndex(self, date) -> tuple[int, Task]:
+    def clickedTaskIndex(self, date, *, showMore=False) -> tuple[int, Task]:
         tasksList = self.getTasks(date)
         if len(tasksList) < 1:
             return (-1, None)
         rowIndex = self.clickedItemRow(date)
+        capacity = self.taskCapacity(self.dateToCellRect[date])
+        if showMore and rowIndex == 0 and len(tasksList) > capacity:
+            menu = QMenu()
+            for index in range(capacity, len(tasksList)):
+                title = tasksList[index].title.replace("&", "&&")
+                menu.addAction(title).setData(index)
+            action = menu.exec_(QCursor.pos())
+            if action is not None:
+                index = action.data()
+                return (index, tasksList[index].task)
+
         taskIndex = rowIndex - 1
         if taskIndex < 0:
             return (-1, None)
-        if taskIndex >= len(tasksList):
+        if taskIndex >= min(len(tasksList), capacity):
             return (-1, None)
         taskOccurrence = tasksList[taskIndex]
         return (taskIndex, taskOccurrence.task)
